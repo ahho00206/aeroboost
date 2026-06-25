@@ -57,6 +57,7 @@ std::wstring ToLower(std::wstring value) {
 // suspended or trimmed; touching them risks an unstable system or a BSOD.
 const std::unordered_set<std::wstring>& SystemWhitelist() {
     static const std::unordered_set<std::wstring> set = {
+        // OS-critical: suspending these risks an unstable system or a BSOD.
         L"system idle process", L"system",       L"registry",
         L"memory compression",  L"smss.exe",     L"csrss.exe",
         L"wininit.exe",         L"winlogon.exe", L"services.exe",
@@ -64,6 +65,12 @@ const std::unordered_set<std::wstring>& SystemWhitelist() {
         L"fontdrvhost.exe",     L"dwm.exe",      L"explorer.exe",
         L"conhost.exe",         L"taskhostw.exe", L"sihost.exe",
         L"ctfmon.exe",          L"spoolsv.exe",  L"aeroboost.exe",
+        L"audiodg.exe",  // audio engine — suspending it kills in-game sound
+        // Game launchers / dependencies: the game often needs these alive.
+        L"steam.exe",           L"steamwebhelper.exe", L"steamservice.exe",
+        L"gameoverlayui.exe",   L"epicgameslauncher.exe",
+        L"eadesktop.exe",       L"ealauncher.exe",     L"battle.net.exe",
+        L"riotclientservices.exe", L"vgtray.exe",      L"vgc.exe",
     };
     return set;
 }
@@ -79,17 +86,44 @@ std::unordered_set<std::wstring> BuildUserSet(
 }
 
 bool IsProtectedProcess(const ProcessEntry& process, DWORD ownPid,
-                        const std::unordered_set<std::wstring>& userSet) {
+                        const std::unordered_set<std::wstring>& userSet,
+                        const std::unordered_set<DWORD>& protectedPids) {
     if (process.pid == 0 || process.pid == 4) {
         return true;  // System Idle Process / System
     }
     if (process.pid == ownPid) {
         return true;  // never touch ourselves
     }
+    if (protectedPids.contains(process.pid)) {
+        return true;  // foreground game (or its tree), explicit PID protection
+    }
     if (SystemWhitelist().contains(process.name)) {
         return true;
     }
     return userSet.contains(process.name);
+}
+
+// Expands a set of root PIDs to include every descendant process, so protecting
+// the game also protects the helper processes it spawned. Always includes the
+// caller-supplied roots (e.g. AeroBoost's own PID).
+std::unordered_set<DWORD> CollectProtectedTree(
+    const std::vector<DWORD>& roots, const std::vector<ProcessEntry>& processes) {
+    std::unordered_set<DWORD> protectedSet(roots.begin(), roots.end());
+    protectedSet.erase(0);
+    // Repeatedly add any process whose parent is already protected until the set
+    // stops growing (handles multi-level process trees).
+    bool grew = true;
+    while (grew) {
+        grew = false;
+        for (const auto& process : processes) {
+            if (process.pid != 0 && !protectedSet.contains(process.pid) &&
+                protectedSet.contains(process.ppid)) {
+                protectedSet.insert(process.pid);
+                grew = true;
+            }
+        }
+    }
+    return protectedSet;
 }
 
 std::vector<ProcessEntry> EnumerateProcesses() {
@@ -107,7 +141,8 @@ std::vector<ProcessEntry> EnumerateProcesses() {
         return result;
     }
     do {
-        result.push_back(ProcessEntry{entry.th32ProcessID, ToLower(entry.szExeFile)});
+        result.push_back(ProcessEntry{entry.th32ProcessID, entry.th32ParentProcessID,
+                                      ToLower(entry.szExeFile)});
     } while (::Process32NextW(snapshot.get(), &entry));
 
     return result;
@@ -141,7 +176,8 @@ ProcessManager::~ProcessManager() {
 }
 
 std::size_t ProcessManager::SuspendTargetProcesses(
-    const std::vector<std::wstring>& customWhitelist) {
+    const std::vector<std::wstring>& customWhitelist,
+    const std::vector<DWORD>& protectedRoots) {
     if (!Available()) {
         Logger::Error("SuspendTargetProcesses called but ntdll exports are unavailable.");
         return 0;
@@ -150,10 +186,16 @@ std::size_t ProcessManager::SuspendTargetProcesses(
     const auto userSet = BuildUserSet(customWhitelist);
     const auto processes = EnumerateProcesses();
 
+    // Protect the requested PIDs (e.g. the foreground game), our own process, and
+    // every descendant of those — so the game and its children stay running.
+    std::vector<DWORD> roots = protectedRoots;
+    roots.push_back(ownPid_);
+    const auto protectedPids = CollectProtectedTree(roots, processes);
+
     std::scoped_lock lock(mutex_);
     std::size_t count = 0;
     for (const auto& process : processes) {
-        if (IsProtectedProcess(process, ownPid_, userSet)) {
+        if (IsProtectedProcess(process, ownPid_, userSet, protectedPids)) {
             continue;
         }
         if (suspended_.contains(process.pid)) {
@@ -221,15 +263,20 @@ std::size_t ProcessManager::SuspendedCount() const {
 // MemoryOptimizer
 // ===========================================================================
 std::size_t MemoryOptimizer::OptimizeMemory(
-    const std::vector<std::wstring>& customWhitelist) {
+    const std::vector<std::wstring>& customWhitelist,
+    const std::vector<DWORD>& protectedRoots) {
     const auto userSet = BuildUserSet(customWhitelist);
     const DWORD ownPid = ::GetCurrentProcessId();
     const auto processes = EnumerateProcesses();
 
+    std::vector<DWORD> roots = protectedRoots;
+    roots.push_back(ownPid);
+    const auto protectedPids = CollectProtectedTree(roots, processes);
+
     std::scoped_lock lock(mutex_);
     std::size_t count = 0;
     for (const auto& process : processes) {
-        if (IsProtectedProcess(process, ownPid, userSet)) {
+        if (IsProtectedProcess(process, ownPid, userSet, protectedPids)) {
             continue;
         }
 
@@ -545,10 +592,10 @@ bool Engine::EnableBoostMode(const BoostConfig& config) {
     }
 
     if (config.suspendProcesses) {
-        processManager_.SuspendTargetProcesses(config.userWhitelist);
+        processManager_.SuspendTargetProcesses(config.userWhitelist, config.protectedPids);
     }
     if (config.optimizeMemory) {
-        memoryOptimizer_.OptimizeMemory(config.userWhitelist);
+        memoryOptimizer_.OptimizeMemory(config.userWhitelist, config.protectedPids);
     }
     if (config.kernelLatency) {
         latencyOptimizer_.EnableBoostMode(config.timerResolutionMs, config.tweakNetwork);

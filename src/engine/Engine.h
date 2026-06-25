@@ -31,6 +31,7 @@ using NtQueryTimerResolutionFn = LONG(NTAPI*)(PULONG, PULONG, PULONG);
 // A single enumerated process. Names are kept lowercased for whitelist matching.
 struct ProcessEntry {
     DWORD pid = 0;
+    DWORD ppid = 0;     // parent PID, used to protect a whole process tree
     std::wstring name;  // image name, lowercased, e.g. L"chrome.exe"
 };
 
@@ -43,6 +44,9 @@ struct BoostConfig {
     double timerResolutionMs = 0.5;                // requested timer period; clamped
                                                    // to the finest the system supports
     std::vector<std::wstring> userWhitelist;       // extra names to never touch
+    std::vector<DWORD> protectedPids;              // PIDs to protect (e.g. the
+                                                   // foreground game); their whole
+                                                   // process tree is spared too
 };
 
 // ---------------------------------------------------------------------------
@@ -59,10 +63,13 @@ public:
     ProcessManager(const ProcessManager&) = delete;
     ProcessManager& operator=(const ProcessManager&) = delete;
 
-    // Suspends every running process not on the system or user whitelist.
-    // Returns the number of processes successfully suspended. Thread-safe.
+    // Suspends every running process not on the system or user whitelist and not
+    // in the protected set (those PIDs and all of their descendants are spared —
+    // this is how the foreground game and its children stay alive). Returns the
+    // number of processes successfully suspended. Thread-safe.
     std::size_t SuspendTargetProcesses(
-        const std::vector<std::wstring>& customWhitelist = {});
+        const std::vector<std::wstring>& customWhitelist = {},
+        const std::vector<DWORD>& protectedRoots = {});
 
     // Resumes every process this manager previously suspended. Idempotent and
     // safe to call from a crash/cleanup path. Returns the number resumed.
@@ -91,11 +98,12 @@ private:
 // ---------------------------------------------------------------------------
 class MemoryOptimizer {
 public:
-    // Trims the working set of every non-whitelisted process. Processes that
-    // deny access are skipped silently (logged at trace level). Thread-safe.
-    // Returns the number of processes successfully trimmed.
+    // Trims the working set of every non-whitelisted, non-protected process.
+    // Processes that deny access are skipped silently (logged at trace level).
+    // Thread-safe. Returns the number of processes successfully trimmed.
     std::size_t OptimizeMemory(
-        const std::vector<std::wstring>& customWhitelist = {});
+        const std::vector<std::wstring>& customWhitelist = {},
+        const std::vector<DWORD>& protectedRoots = {});
 
 private:
     mutable std::mutex mutex_;

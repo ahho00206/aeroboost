@@ -9,8 +9,10 @@ namespace aeroboost::ui {
 class BoostUi {
 public:
     // Builds all widgets for one frame. `backendName` (e.g. "Direct3D 12") is
-    // shown in the header so the active renderer is visible.
-    void Draw(Engine& engine, const char* backendName);
+    // shown in the header. `targetPid`/`targetName` identify the foreground app
+    // (the game) that must be protected from suspension; 0 if none detected.
+    void Draw(Engine& engine, const char* backendName, DWORD targetPid,
+              const std::string& targetName);
 
     [[nodiscard]] bool QuitRequested() const noexcept { return quitRequested_; }
 

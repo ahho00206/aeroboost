@@ -57,6 +57,8 @@ private:
     WNDCLASSEXW wc_ = {};
     UINT resizeWidth_ = 0;
     UINT resizeHeight_ = 0;
+    DWORD targetPid_ = 0;        // last foreground app that wasn't AeroBoost (the game)
+    std::string targetName_;     // its image name, for display + protection
     int maxFrames_ = 0;
     int frameCount_ = 0;
     bool done_ = false;

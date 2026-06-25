@@ -23,15 +23,21 @@ The engine has three modules:
 
 | Module | What it does | Key APIs |
 |--------|--------------|----------|
-| **ProcessManager** | Temporarily *suspends* (not kills) non-essential background processes to reclaim CPU cycles, then resumes them on demand. | `CreateToolhelp32Snapshot`, `OpenProcess`, `ntdll!NtSuspendProcess` / `NtResumeProcess` |
+| **ProcessManager** | Temporarily *suspends* (not kills) non-essential background processes to reclaim CPU cycles, then resumes them on demand. **Never suspends the foreground game, its child processes, or known game launchers.** | `CreateToolhelp32Snapshot`, `OpenProcess`, `ntdll!NtSuspendProcess` / `NtResumeProcess` |
 | **MemoryOptimizer** | Forces background apps to flush their working set to standby / pagefile, freeing active physical RAM. | `EmptyWorkingSet` |
 | **KernelLatencyOptimizer** | Raises the global timer resolution (down to **0.5 ms**), switches to the High-Performance power scheme, and disables Nagle's algorithm for lower network latency. | `NtSetTimerResolution`, `PowerSetActiveScheme`, registry `TcpAckFrequency` / `TCPNoDelay` |
 
 ### Safety by design
 
-- **Immutable system whitelist** — `explorer.exe`, `dwm.exe`, `lsass.exe`,
-  `services.exe`, `csrss.exe`, `winlogon.exe`, the System/Idle processes, and
-  AeroBoost itself can never be suspended or trimmed.
+- **Never freezes your game** — AeroBoost detects the app you're playing and
+  protects it *and its entire process tree* from suspension, so Boost never
+  freezes the game it's meant to speed up. Activate it while your game is the
+  most recently focused window and you'll see it listed under **Protected game**.
+- **Immutable system whitelist** — OS-critical processes (`explorer.exe`,
+  `dwm.exe`, `lsass.exe`, `services.exe`, `csrss.exe`, `winlogon.exe`, the
+  System/Idle processes), the audio engine (`audiodg.exe`), Steam and common
+  game launchers (Epic, EA, Battle.net, Riot), and AeroBoost itself can never be
+  suspended or trimmed.
 - **RAII everywhere** — every Win32 `HANDLE` is owned by a smart wrapper and
   closed deterministically; no leaks.
 - **Two-layer crash safety** — the engine's destructors *and* a structured-exception
@@ -169,8 +175,24 @@ build\Release\aeroboost.exe --console
 build\Release\aeroboost.exe --console --boost 10
 ```
 
-In the GUI: tick the modules you want, choose the timer resolution, press
-**ACTIVATE BOOST MODE**, play, then **DEACTIVATE / RESTORE**.
+In the GUI:
+
+1. Launch your game first, then start AeroBoost (as administrator).
+2. **Alt-tab to your game once, then back to AeroBoost** — this lets AeroBoost
+   detect it. The **Protected game** line should now show your game's name
+   (e.g. `cs2.exe`). If it says *"No foreground app detected"*, focus the game
+   again and return.
+3. Tick the modules you want and choose the timer resolution.
+4. Press **ACTIVATE BOOST MODE**, alt-tab into your game, and play.
+5. When done, **DEACTIVATE / RESTORE** (or just close AeroBoost) to put
+   everything back.
+
+> **Activating Boost Mode requires Administrator rights** (it modifies other
+> processes, the power scheme, and HKLM). The non-elevated test build
+> (`-DAEROBOOST_REQUIRE_ADMIN=OFF`) still opens the GUI so you can explore it,
+> but the **Activate** button stays disabled behind an *"Administrator required"*
+> banner. Right-click the exe → *Run as administrator* (or use the default
+> manifest build, which always prompts for elevation) to enable it.
 
 ### Command-line flags
 

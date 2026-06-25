@@ -7,7 +7,8 @@
 
 namespace aeroboost::ui {
 
-void BoostUi::Draw(Engine& engine, const char* backendName) {
+void BoostUi::Draw(Engine& engine, const char* backendName, DWORD targetPid,
+                   const std::string& targetName) {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->WorkPos);
     ImGui::SetNextWindowSize(vp->WorkSize);
@@ -48,10 +49,27 @@ void BoostUi::Draw(Engine& engine, const char* backendName) {
     config_.timerResolutionMs = (timerChoice_ == 0) ? 0.5 : 1.0;
     ImGui::EndDisabled();
 
+    ImGui::SeparatorText("Protected game");
+    if (targetPid != 0 && !targetName.empty()) {
+        ImGui::Text("Will keep running: %s (pid %lu) + its child processes",
+                    targetName.c_str(), targetPid);
+    } else {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.72f, 0.30f, 1.0f));
+        ImGui::TextWrapped(
+            "No foreground app detected yet. Focus your game once (alt-tab to it), "
+            "then return here before activating so AeroBoost knows not to suspend it.");
+        ImGui::PopStyleColor();
+    }
+
     ImGui::Spacing();
     if (!boostActive) {
         ImGui::BeginDisabled(!admin);
         if (ImGui::Button("ACTIVATE  BOOST  MODE", ImVec2(-1.0f, 44.0f))) {
+            // Protect the game we were last focused on (and its process tree).
+            config_.protectedPids.clear();
+            if (targetPid != 0) {
+                config_.protectedPids.push_back(targetPid);
+            }
             engine.EnableBoostMode(config_);
         }
         ImGui::EndDisabled();

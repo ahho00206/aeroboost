@@ -7,6 +7,7 @@
 #include "../engine/Engine.h"
 #include "../util/Logger.h"
 #include "../util/SehGuard.h"
+#include "../util/WinHandle.h"
 
 // imgui_impl_win32.h intentionally keeps this declaration inside a '#if 0' block
 // (to avoid dragging <windows.h> into the header). The examples instruct you to
@@ -19,6 +20,22 @@ namespace aeroboost::ui {
 namespace {
 constexpr wchar_t kWindowClass[] = L"AeroBoostWindowClass";
 constexpr float kClearColor[4] = {0.09f, 0.10f, 0.12f, 1.0f};
+
+// Returns the short image name (e.g. "cs2.exe") for a PID, or empty on failure.
+std::string ForegroundProcessName(DWORD pid) {
+    UniqueHandle handle(::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+    if (!handle) {
+        return {};
+    }
+    wchar_t buffer[MAX_PATH];
+    DWORD size = MAX_PATH;
+    if (!::QueryFullProcessImageNameW(handle.get(), 0, buffer, &size)) {
+        return {};
+    }
+    std::wstring full(buffer, size);
+    const auto slash = full.find_last_of(L"\\/");
+    return ToUtf8(slash == std::wstring::npos ? full : full.substr(slash + 1));
+}
 }  // namespace
 
 Application::Application(Engine& engine, RenderApi preferredApi)
@@ -112,6 +129,17 @@ void Application::MainLoop() {
         if (done_) {
             break;
         }
+        // Track the foreground app so that, when the user activates Boost, the
+        // game they were just playing (not AeroBoost) is protected. Done every
+        // frame, including while AeroBoost is in the background behind the game.
+        if (HWND fg = ::GetForegroundWindow()) {
+            DWORD fgPid = 0;
+            ::GetWindowThreadProcessId(fg, &fgPid);
+            if (fgPid != 0 && fgPid != ::GetCurrentProcessId()) {
+                targetPid_ = fgPid;
+                targetName_ = ForegroundProcessName(fgPid);
+            }
+        }
         // In interactive mode, idle while minimized. The self-test (maxFrames_>0)
         // must keep rendering so it terminates deterministically.
         if (maxFrames_ == 0 && ::IsIconic(hwnd_)) {
@@ -127,7 +155,7 @@ void Application::MainLoop() {
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
 
-        ui_.Draw(engine_, backend_->Name());
+        ui_.Draw(engine_, backend_->Name(), targetPid_, targetName_);
         if (ui_.QuitRequested()) {
             done_ = true;
         }
